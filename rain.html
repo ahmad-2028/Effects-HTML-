@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dynamic Rain, Leaves & Frogs by Ahmad</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    body {
+      min-height: 100vh;
+      background: linear-gradient(180deg, #090d16 0%, #141e30 100%);
+      color: #ffffff;
+      font-family: system-ui, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      overflow-x: hidden;
+    }
+
+    #rainCanvas {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 9999;
+    }
+  </style>
+</head>
+<body>
+
+  <canvas id="rainCanvas"></canvas>
+
+  <script>
+    const canvas = document.getElementById("rainCanvas");
+    const ctx = canvas.getContext("2d");
+
+    let width = (canvas.width = window.innerWidth);
+    let height = (canvas.height = window.innerHeight);
+
+    // কাস্টমাইজেশন সেটিংস
+    const MAX_DROP_POOL = 220;         // ঝুম বৃষ্টির সর্বোচ্চ ফোঁটার সংখ্যা
+    const MAX_WATER_LEVEL = 18;        // নিচে সর্বোচ্চ পানি জমার উচ্চতা
+    const MAX_WAVE_HEIGHT = 5;
+    const MAX_WATER_OPACITY = 0.38;
+
+    // ডাইনামিক ওয়েদার স্টেট ('light', 'heavy', 'stopping', 'dry')
+    let weatherState = "light";
+    let weatherTimer = 300;
+    let activeDropTarget = 45;         // বর্তমানে কয়টি ফোঁটা পড়বে
+    let currentDropCount = 10;
+    let windSpeed = 1.0;
+
+    // জমা পানি ও ঢেউ
+    let baseWaterLevel = 0;
+    let waterOpacity = 1;
+    let waveOffsets = new Float32Array(width);
+    let waveVelocities = new Float32Array(width);
+    let splashes = [];
+
+    // ভাসমান পাতা (Lily Pads)
+    let leaves = [];
+    const LEAF_COUNT = 5;
+
+    // একাধিক ব্যাঙের অ্যারে
+    let frogs = [];
+    let frogGroupCooldown = 180;
+
+    function initLeaves() {
+      leaves = [];
+      for (let i = 0; i < LEAF_COUNT; i++) {
+        const segment = width / LEAF_COUNT;
+        leaves.push({
+          x: segment * i + segment * (0.2 + Math.random() * 0.6),
+          radiusX: Math.random() * 6 + 12,
+          radiusY: Math.random() * 1.5 + 3.5,
+          bobOffset: Math.random() * Math.PI * 2,
+          hasFlower: Math.random() > 0.65 // কিছু পাতায় ছোট্ট ফুল থাকবে
+        });
+      }
+    }
+    initLeaves();
+
+    window.addEventListener("resize", () => {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight;
+      waveOffsets = new Float32Array(width);
+      waveVelocities = new Float32Array(width);
+      initLeaves();
+    });
+
+    // বৃষ্টির ফোঁটার পুল তৈরি
+    const drops = Array.from({ length: MAX_DROP_POOL }, () => createDrop(true));
+
+    function createDrop(isInitialLoad = false) {
+      const length = Math.random() * 14 + 10;
+      return {
+        x: Math.random() * (width + 250) - 125,
+        y: isInitialLoad ? -(Math.random() * height + 30) : -30,
+        length: length,
+        speedY: Math.random() * 6 + 9,
+        thickness: Math.random() * 1 + 0.75,
+        active: false
+      };
+    }
+
+    // আবহাওয়া পরিবর্তন (হালকা -> ঝুম -> কমে আসা -> থেমে যাওয়া)
+    function updateWeather() {
+      weatherTimer--;
+
+      if (weatherTimer <= 0) {
+        if (weatherState === "light") {
+          weatherState = "heavy";
+          activeDropTarget = MAX_DROP_POOL;
+          weatherTimer = 500 + Math.random() * 250; // ঝুম বৃষ্টি চলবে
+        } else if (weatherState === "heavy") {
+          weatherState = "stopping";
+          activeDropTarget = 35; // বৃষ্টি কমে হালকা হবে
+          weatherTimer = 250;
+        } else if (weatherState === "stopping") {
+          weatherState = "dry";
+          activeDropTarget = 0; // বৃষ্টি পুরোপুরি থেমে যাবে
+          weatherTimer = 450 + Math.random() * 200; // বিরতি
+        } else if (weatherState === "dry") {
+          weatherState = "light";
+          activeDropTarget = 50; // আবার হালকা বৃষ্টি শুরু
+          weatherTimer = 300 + Math.random() * 150;
+        }
+      }
+
+      // স্মুথভাবে বৃষ্টির তীব্রতা ও বাতাস পরিবর্তন
+      if (currentDropCount < activeDropTarget) {
+        currentDropCount = Math.min(activeDropTarget, currentDropCount + 0.35);
+      } else if (currentDropCount > activeDropTarget) {
+        currentDropCount = Math.max(activeDropTarget, currentDropCount - 0.45);
+      }
+
+      const targetWind = weatherState === "heavy" ? 2.4 : (weatherState === "dry" ? 0.2 : 1.1);
+      windSpeed += (targetWind - windSpeed) * 0.01;
+    }
+
+    function drawDrop(d) {
+      ctx.beginPath();
+      const opacity = weatherState === "heavy" ? 0.5 : 0.38;
+      ctx.strokeStyle = `rgba(174, 214, 241, ${opacity})`;
+      ctx.lineWidth = d.thickness;
+      ctx.lineCap = "round";
+      ctx.moveTo(d.x, d.y);
+      ctx.lineTo(d.x + windSpeed * (d.length / d.speedY), d.y + d.length);
+      ctx.stroke();
+    }
+
+    function createSplash(x, y, intensity = 1) {
+      const particleCount = Math.floor(Math.random() * 2) + 1;
+      for (let i = 0; i < particleCount; i++) {
+        splashes.push({
+          x: x,
+          y: y,
+          vx: (Math.random() - 0.5) * 2.4 * intensity,
+          vy: -(Math.random() * 1.6 + 0.8) * intensity,
+          radius: Math.random() * 1.1 + 0.5,
+          alpha: 0.7
+        });
+      }
+    }
+
+    function disturbWater(x, force) {
+      const idx = Math.floor(x);
+      if (idx >= 4 && idx < width - 4 && baseWaterLevel > 2) {
+        waveVelocities[idx] = -force;
+        waveVelocities[idx - 1] = -force * 0.7;
+        waveVelocities[idx + 1] = -force * 0.7;
+        waveVelocities[idx - 2] = -force * 0.4;
+        waveVelocities[idx + 2] = -force * 0.4;
+      }
+    }
+
+    function updateWaterWaves() {
+      const tension = 0.03;
+      const dampening = 0.06;
+      const spread = 0.12;
+
+      for (let i = 0; i < width; i++) {
+        const force = -tension * waveOffsets[i] - dampening * waveVelocities[i];
+        waveVelocities[i] += force;
+        waveOffsets[i] += waveVelocities[i];
+
+        if (waveOffsets[i] > MAX_WAVE_HEIGHT) waveOffsets[i] = MAX_WAVE_HEIGHT;
+        if (waveOffsets[i] < -MAX_WAVE_HEIGHT) waveOffsets[i] = -MAX_WAVE_HEIGHT;
+      }
+
+      const leftDeltas = new Float32Array(width);
+      const rightDeltas = new Float32Array(width);
+
+      for (let i = 1; i < width - 1; i++) {
+        leftDeltas[i] = spread * (waveOffsets[i] - waveOffsets[i - 1]);
+        rightDeltas[i] = spread * (waveOffsets[i] - waveOffsets[i + 1]);
+      }
+
+      for (let i = 1; i < width - 1; i++) {
+        waveVelocities[i - 1] += leftDeltas[i];
+        waveVelocities[i + 1] += rightDeltas[i];
+        waveOffsets[i - 1] += leftDeltas[i];
+        waveOffsets[i + 1] += rightDeltas[i];
+      }
+    }
+
+    // --- ভাসমান পাতা (Lily Pads) ড্রয়িং ---
+    function drawLeaves(alpha) {
+      if (baseWaterLevel < 3 || alpha <= 0.05) return;
+
+      ctx.save();
+      ctx.globalAlpha = alpha * Math.min(1, baseWaterLevel / 8);
+
+      for (let i = 0; i < leaves.length; i++) {
+        const leaf = leaves[i];
+        leaf.bobOffset += 0.03;
+        const idx = Math.max(0, Math.min(width - 1, Math.floor(leaf.x)));
+        const surfaceY = height - Math.max(0, baseWaterLevel + waveOffsets[idx]);
+
+        ctx.save();
+        ctx.translate(leaf.x, surfaceY);
+
+        // পাতার ছায়া
+        ctx.fillStyle = "rgba(10, 30, 20, 0.35)";
+        ctx.beginPath();
+        ctx.ellipse(0, 1.5, leaf.radiusX, leaf.radiusY, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // মূল সবুজ পাতা (মাঝে হালকা কাটা অংশসহ)
+        ctx.fillStyle = "#386641";
+        ctx.beginPath();
+        ctx.ellipse(0, 0, leaf.radiusX, leaf.radiusY, 0, 0.25, Math.PI * 2 - 0.15);
+        ctx.lineTo(0, 0);
+        ctx.closePath();
+        ctx.fill();
+
+        // পাতার কিনারায় হালকা উজ্জ্বল রেখা
+        ctx.strokeStyle = "#6a994e";
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+
+        // যদি পাতায় ফুল থাকে
+        if (leaf.hasFlower) {
+          ctx.fillStyle = "#ffccd5";
+          ctx.beginPath();
+          ctx.arc(-leaf.radiusX * 0.3, -2, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "#ffb703";
+          ctx.beginPath();
+          ctx.arc(-leaf.radiusX * 0.3, -2, 1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    // --- একাধিক ব্যাঙের লজিক ---
+    function spawnFrogGroup() {
+      const count = Math.floor(Math.random() * 2) + 3; // ৩ থেকে ৪টি ব্যাঙ আসবে
+      for (let i = 0; i < count; i++) {
+        const dir = Math.random() > 0.5 ? 1 : -1;
+        // কিছু ব্যাঙ পাতার কাছাকাছি উঠবে, কিছু পানিতে
+        const targetLeaf = leaves[i % leaves.length];
+        const startX = targetLeaf
+          ? targetLeaf.x + (Math.random() * 40 - 20)
+          : width * (0.15 + Math.random() * 0.7);
+
+        frogs.push({
+          x: Math.max(40, Math.min(width - 40, startX)),
+          y: height + 12,
+          vx: 0,
+          vy: 0,
+          dir: dir,
+          jumpsLeft: Math.floor(Math.random() * 3) + 2, // ২-৪ বার লাফাবে
+          state: "emerging",
+          waitTimer: 20 + i * 25, // একে একে ভেসে উঠবে যাতে ন্যাচারাল লাগে
+          alpha: 0,
+          scale: 0.85 + Math.random() * 0.3 // কোনোটা একটু ছোট, কোনোটা বড়
+        });
+      }
+    }
+
+    function updateFrogs() {
+      // পানি যথেষ্ট থাকলে এবং কোনো ব্যাঙ না থাকলে নতুন দল পাঠানোর কাউন্টডাউন
+      if (frogs.length === 0) {
+        if (baseWaterLevel >= MAX_WATER_LEVEL * 0.65 && waterOpacity > 0.5) {
+          frogGroupCooldown--;
+          if (frogGroupCooldown <= 0) {
+            spawnFrogGroup();
+            frogGroupCooldown = Math.floor(Math.random() * 300) + 350;
+          }
+        }
+        return;
+      }
+
+      for (let i = frogs.length - 1; i >= 0; i--) {
+        const f = frogs[i];
+        const groundIdx = Math.max(0, Math.min(width - 1, Math.floor(f.x)));
+        const waterSurfaceY = height - Math.max(0, baseWaterLevel + waveOffsets[groundIdx]);
+
+        if (f.state === "emerging") {
+          if (f.waitTimer > 0) {
+            f.waitTimer--;
+            continue;
+          }
+          f.y -= 0.55;
+          f.alpha = Math.min(1, f.alpha + 0.04);
+          if (f.y <= waterSurfaceY) {
+            f.y = waterSurfaceY;
+            f.state = "sitting";
+            f.waitTimer = 30 + Math.random() * 40;
+            disturbWater(f.x, 1.3);
+          }
+        } else if (f.state === "sitting") {
+          f.y = waterSurfaceY;
+          f.waitTimer--;
+
+          // পানি একেবারে শুকিয়ে গেলে ব্যাঙ চলে যাবে
+          if (baseWaterLevel < 5) {
+            f.jumpsLeft = 0;
+          }
+
+          if (f.waitTimer <= 0) {
+            if (f.jumpsLeft > 0) {
+              f.state = "jumping";
+              f.vy = -(Math.random() * 2.2 + 3.6);
+              f.vx = f.dir * (Math.random() * 1.8 + 2.2);
+              f.jumpsLeft--;
+              createSplash(f.x, waterSurfaceY, 1.1);
+              disturbWater(f.x, 2.0);
+            } else {
+              f.state = "leaving";
+              disturbWater(f.x, 1.6);
+              createSplash(f.x, waterSurfaceY, 1.0);
+            }
+          }
+        } else if (f.state === "jumping") {
+          f.x += f.vx;
+          f.y += f.vy;
+          f.vy += 0.22;
+
+          if (f.x < 35) { f.x = 35; f.dir = 1; f.vx = Math.abs(f.vx); }
+          if (f.x > width - 35) { f.x = width - 35; f.dir = -1; f.vx = -Math.abs(f.vx); }
+
+          if (f.vy > 0 && f.y >= waterSurfaceY) {
+            f.y = waterSurfaceY;
+            f.vx = 0;
+            f.vy = 0;
+            f.state = "sitting";
+            f.waitTimer = Math.floor(Math.random() * 45) + 30;
+            // মাঝেমধ্যে বসার পর দিক পরিবর্তন করবে
+            if (Math.random() > 0.6) f.dir *= -1;
+            createSplash(f.x, waterSurfaceY, 1.3);
+            disturbWater(f.x, 2.5);
+          }
+        } else if (f.state === "leaving") {
+          f.y += 0.65;
+          f.alpha = Math.max(0, f.alpha - 0.035);
+          if (f.alpha <= 0) {
+            frogs.splice(i, 1);
+          }
+        }
+      }
+    }
+
+    function drawFrogs() {
+      for (let i = 0; i < frogs.length; i++) {
+        const f = frogs[i];
+        if (f.alpha <= 0) continue;
+
+        ctx.save();
+        ctx.globalAlpha = f.alpha;
+        ctx.translate(f.x, f.y);
+        ctx.scale(f.dir * f.scale, f.scale);
+
+        const isJumping = f.state === "jumping";
+
+        // পেছনের পা
+        ctx.strokeStyle = "#386641";
+        ctx.lineWidth = 2.4;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        if (isJumping) {
+          ctx.moveTo(-6, 0);
+          ctx.lineTo(-14, 6);
+          ctx.lineTo(-18, 4);
+        } else {
+          ctx.moveTo(-5, 0);
+          ctx.lineTo(-10, -3);
+          ctx.lineTo(-7, 2);
+        }
+        ctx.stroke();
+
+        // সামনের পা
+        ctx.beginPath();
+        if (isJumping) {
+          ctx.moveTo(5, 0);
+          ctx.lineTo(10, 4);
+        } else {
+          ctx.moveTo(5, 0);
+          ctx.lineTo(7, 2);
+        }
+        ctx.stroke();
+
+        // শরীর
+        ctx.fillStyle = "#6a994e";
+        ctx.beginPath();
+        ctx.save();
+        if (isJumping) ctx.rotate(-0.35);
+        ctx.ellipse(0, -3, 9, 5.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // পেটের হালকা অংশ
+        ctx.fillStyle = "#a7c957";
+        ctx.beginPath();
+        ctx.ellipse(1, -1, 6, 2.5, 0, 0, Math.PI);
+        ctx.fill();
+
+        // চোখ
+        ctx.fillStyle = "#6a994e";
+        ctx.beginPath();
+        ctx.arc(5, -8, 3, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(5.5, -8, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#000000";
+        ctx.beginPath();
+        ctx.arc(6, -8, 0.9, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+        ctx.restore();
+      }
+    }
+
+    function animate() {
+      ctx.clearRect(0, 0, width, height);
+
+      // ১. আবহাওয়া আপডেট
+      updateWeather();
+      const activeLimit = Math.floor(currentDropCount);
+
+      // ২. বৃষ্টির ফোঁটা অ্যানিমেশন
+      for (let i = 0; i < MAX_DROP_POOL; i++) {
+        const d = drops[i];
+
+        // যদি ফোঁটাটি অ্যাক্টিভ সীমার ভেতরে থাকে অথবা স্ক্রিনে পড়া অবস্থায় থাকে
+        if (i < activeLimit || d.y > -20) {
+          if (d.y > -20) drawDrop(d);
+
+          d.y += d.speedY;
+          d.x += windSpeed;
+          if (d.x > width + 120) d.x = -120;
+
+          const groundIdx = Math.max(0, Math.min(width - 1, Math.floor(d.x)));
+          const currentWaterY = height - Math.max(0, baseWaterLevel + waveOffsets[groundIdx]);
+
+          if (d.y + d.length >= currentWaterY) {
+            createSplash(d.x, currentWaterY);
+            disturbWater(d.x, 0.85);
+
+            // বৃষ্টি চললে পানি জমবে
+            if (activeLimit > 0 && baseWaterLevel < MAX_WATER_LEVEL) {
+              baseWaterLevel = Math.min(MAX_WATER_LEVEL, baseWaterLevel + 0.022);
+              waterOpacity = 1;
+            }
+
+            // কেবল অ্যাক্টিভ ফোঁটাগুলোই আবার ওপর থেকে রিসাইকেল হবে
+            if (i < activeLimit) {
+              drops[i] = createDrop(false);
+            } else {
+              d.y = -50; // বৃষ্টি থেমে গেলে ওপরের দিকে অপেক্ষা করবে
+            }
+          }
+        }
+      }
+
+      // ৩. পানির ছিটে
+      for (let i = splashes.length - 1; i >= 0; i--) {
+        const s = splashes[i];
+        s.x += s.vx;
+        s.y += s.vy;
+        s.vy += 0.22;
+        s.alpha -= 0.045;
+
+        if (s.alpha <= 0) {
+          splashes.splice(i, 1);
+        } else {
+          ctx.beginPath();
+          ctx.fillStyle = `rgba(200, 230, 255, ${s.alpha})`;
+          ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // ৪. ব্যাঙ আপডেট ও ড্রয়িং
+      updateFrogs();
+      drawFrogs();
+
+      // ৫. ঢেউ ও পানি শুকানোর লজিক
+      updateWaterWaves();
+
+      // বৃষ্টি থেমে থাকলে ('dry') পানি খুব ধীরে ধীরে শুকাতে থাকবে
+      if (weatherState === "dry" && activeLimit === 0 && baseWaterLevel > 0) {
+        baseWaterLevel = Math.max(0, baseWaterLevel - 0.025);
+        if (baseWaterLevel < 6) {
+          waterOpacity = Math.max(0, baseWaterLevel / 6);
+        }
+      }
+
+      // ৬. নিচে জমা পানি ড্র করা
+      if (baseWaterLevel > 0.05) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(0, height);
+        for (let x = 0; x < width; x++) {
+          const y = height - Math.max(0, baseWaterLevel + waveOffsets[x]);
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(width, height);
+        ctx.closePath();
+
+        const currentAlpha = Math.max(0, waterOpacity);
+        const waterGrad = ctx.createLinearGradient(0, height - (MAX_WATER_LEVEL + MAX_WAVE_HEIGHT), 0, height);
+        waterGrad.addColorStop(0, `rgba(116, 185, 255, ${currentAlpha * MAX_WATER_OPACITY})`);
+        waterGrad.addColorStop(1, `rgba(9, 132, 227, ${currentAlpha * (MAX_WATER_OPACITY + 0.15)})`);
+        
+        ctx.fillStyle = waterGrad;
+        ctx.fill();
+
+        ctx.strokeStyle = `rgba(220, 240, 255, ${currentAlpha * 0.45})`;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.restore();
+
+        // ৭. পানির ওপর ভাসমান পাতা (Lily Pads) ড্র করা
+        drawLeaves(currentAlpha);
+      }
+
+      requestAnimationFrame(animate);
+    }
+
+    animate();
+  </script>
+</body>
+</html>
